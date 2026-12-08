@@ -1,7 +1,14 @@
-FROM nginx:1.30.2-alpine3.23 AS geoip2-build
+# Single source of truth for the base image: the geoip2 module MUST be built
+# against the exact same nginx version it is loaded into.
+# 1.30.8 = current stable (2026-11-23), fixes the 1.30.7 batch (incl. CVE-2026-123007
+# HTTP/2 RCE) + CVE-2026-132779 (ssl_early_data CPU exhaustion).
+ARG NGINX_IMAGE=nginx:1.30.8-alpine3.24
+
+FROM ${NGINX_IMAGE} AS geoip2-build
 ARG GEOIP2_VERSION=3.4
 RUN apk add --no-cache build-base pcre2-dev zlib-dev openssl-dev libmaxminddb-dev curl
 WORKDIR /src
+# NGINX_VERSION is provided by the official nginx base image
 RUN curl -fsSL https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz | tar xz && \
     curl -fsSL https://github.com/leev/ngx_http_geoip2_module/archive/refs/tags/${GEOIP2_VERSION}.tar.gz | tar xz && \
     cd nginx-${NGINX_VERSION} && \
@@ -9,11 +16,13 @@ RUN curl -fsSL https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz | tar xz
     make modules && \
     cp objs/ngx_http_geoip2_module.so /src/
 
-FROM nginx:1.30.2-alpine3.23
+FROM ${NGINX_IMAGE}
 LABEL maintainer="Tarik Benammar <tarik@benammar.com>"
 
+# Pull in Alpine security fixes published after the base image was built.
 # bash is needed for arrays in entrypoint.sh
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
         bash \
         certbot \
         libmaxminddb \
@@ -24,11 +33,11 @@ RUN apk add --no-cache \
 
 COPY --from=geoip2-build /src/ngx_http_geoip2_module.so /usr/lib/nginx/modules/
 
-# Create GeoIP directory
-#Download GeoLite2 databases (corrected URLs)
+# Create GeoIP directory and download GeoLite2 databases
+# -f: fail the build on HTTP errors instead of saving an HTML error page as .mmdb
 RUN mkdir -p /usr/share/GeoIP && \
-	curl -L -o /usr/share/GeoIP/GeoLite2-Country.mmdb https://git.io/GeoLite2-Country.mmdb && \
-   	curl -L -o /usr/share/GeoIP/GeoLite2-City.mmdb https://git.io/GeoLite2-City.mmdb
+    curl -fsSL -o /usr/share/GeoIP/GeoLite2-Country.mmdb https://git.io/GeoLite2-Country.mmdb && \
+    curl -fsSL -o /usr/share/GeoIP/GeoLite2-City.mmdb https://git.io/GeoLite2-City.mmdb
 
 # Load the GeoIP2 module
 RUN echo "load_module modules/ngx_http_geoip2_module.so;" > /etc/nginx/modules.conf
